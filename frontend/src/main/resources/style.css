@@ -157,3 +157,10 @@
 .footer-status { -fx-font-size: 10px; -fx-text-fill: #776c5c; }
 .footer-note { -fx-font-size: 10px; -fx-text-fill: #ac9f8c; }
 .tooltip { -fx-background-color: #34332e; -fx-background-radius: 6; -fx-padding: 8 12; -fx-font-size: 11px; -fx-text-fill: #fdfcf9; }
+.camera-fullscreen-root, .camera-stage-fullscreen { -fx-background-color: #111513; -fx-background-radius: 0; -fx-border-width: 0; }
+.camera-countdown { -fx-text-fill: white; }
+.fullscreen-controls { -fx-background-color: rgba(17, 21, 19, 0.88); -fx-background-radius: 14; -fx-padding: 12 16; }
+.fullscreen-hint { -fx-text-fill: #d4d9d0; -fx-font-size: 11px; }
+.fullscreen-exit-button { -fx-background-color: transparent; -fx-background-radius: 8; -fx-text-fill: #fdfcf9; -fx-font-size: 12px; -fx-padding: 12; -fx-graphic-text-gap: 8; }
+.fullscreen-exit-button .line-icon { -fx-stroke: #fdfcf9; }
+.fullscreen-exit-button:hover { -fx-background-color: #343c36; }

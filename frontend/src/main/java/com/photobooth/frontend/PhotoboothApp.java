@@ -23,6 +23,7 @@ import javafx.embed.swing.SwingFXUtils;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
+import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.canvas.Canvas;
 import javafx.scene.canvas.GraphicsContext;
@@ -44,6 +45,7 @@ import javafx.scene.effect.DropShadow;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.Background;
 import javafx.scene.layout.BackgroundFill;
 import javafx.scene.layout.BorderPane;
@@ -145,6 +147,16 @@ public class PhotoboothApp extends Application {
     private final AtomicBoolean previewPending = new AtomicBoolean();
     private volatile boolean stopping;
     private Stage primaryStage;
+    private StackPane cameraStage;
+    private Rectangle cameraClip;
+    private VBox cameraWorkspace;
+    private Parent studioRoot;
+    private HBox fullscreenControls;
+    private Stage fullscreenWindow;
+    private boolean cameraFullscreen;
+    private String studioExitHint;
+    private final javafx.beans.value.ChangeListener<Boolean> fullscreenListener =
+            (observable, previous, fullscreen) -> { if (!fullscreen) exitCameraFullscreen(); };
 
     @Override
     public void start(Stage stage) {
@@ -187,6 +199,16 @@ public class PhotoboothApp extends Application {
         });
 
         Scene scene = new Scene(root, 1440, 900);
+        scene.addEventFilter(KeyEvent.KEY_PRESSED, event -> {
+            if (!cameraFullscreen) return;
+            if (event.getCode() == KeyCode.ESCAPE) {
+                exitCameraFullscreen();
+                event.consume();
+            } else if (event.getCode() == KeyCode.SPACE) {
+                startCaptureBtn.fire();
+                event.consume();
+            }
+        });
         try {
             String css = Objects.requireNonNull(getClass().getResource("/style.css")).toExternalForm();
             scene.getStylesheets().add(css);
@@ -381,7 +403,11 @@ public class PhotoboothApp extends Application {
             left.setVvalue(1);
             cameraDeviceCombo.requestFocus();
         });
-        HBox cameraHeader = new HBox(10, live, cameraSpace, cameraOptions);
+        Button fullscreen = new Button("Full screen", icon("expand", 14));
+        fullscreen.getStyleClass().add("camera-options-button");
+        fullscreen.setTooltip(new Tooltip("Show only the camera. Press Esc to return."));
+        fullscreen.setOnAction(e -> enterCameraFullscreen());
+        HBox cameraHeader = new HBox(6, live, cameraSpace, cameraOptions, fullscreen);
         cameraHeader.setAlignment(Pos.CENTER_LEFT);
         liveView.setPreserveRatio(true);
         VBox connecting = emptyState("camera", "The spotlight is yours.", "Getting your camera ready...");
@@ -389,24 +415,25 @@ public class PhotoboothApp extends Application {
         connecting.visibleProperty().bind(liveView.imageProperty().isNull());
         connecting.managedProperty().bind(connecting.visibleProperty());
         countdownOverlay.setFont(Font.font("Segoe UI", FontWeight.BOLD, 112));
+        countdownOverlay.getStyleClass().add("camera-countdown");
         countdownOverlay.setTextFill(Color.WHITE);
         countdownOverlay.setEffect(new DropShadow(24, Color.BLACK));
         shotProgressOverlay.getStyleClass().add("shot-badge");
         shotProgressOverlay.setVisible(false);
         StackPane.setAlignment(shotProgressOverlay, Pos.TOP_LEFT);
         StackPane.setMargin(shotProgressOverlay, new Insets(16));
-        StackPane cameraStage = new StackPane(connecting, liveView, shotProgressOverlay, countdownOverlay);
+        cameraStage = new StackPane(connecting, liveView, shotProgressOverlay, countdownOverlay);
         cameraStage.getStyleClass().add("camera-stage");
         cameraStage.setMinSize(0, 180);
         cameraStage.setPrefHeight(430);
         liveView.fitWidthProperty().bind(cameraStage.widthProperty().subtract(2));
         liveView.fitHeightProperty().bind(cameraStage.heightProperty().subtract(2));
-        Rectangle clip = new Rectangle();
-        clip.widthProperty().bind(cameraStage.widthProperty());
-        clip.heightProperty().bind(cameraStage.heightProperty());
-        clip.setArcWidth(32);
-        clip.setArcHeight(32);
-        cameraStage.setClip(clip);
+        cameraClip = new Rectangle();
+        cameraClip.widthProperty().bind(cameraStage.widthProperty());
+        cameraClip.heightProperty().bind(cameraStage.heightProperty());
+        cameraClip.setArcWidth(32);
+        cameraClip.setArcHeight(32);
+        cameraStage.setClip(cameraClip);
         VBox.setVgrow(cameraStage, Priority.ALWAYS);
 
         sessionSummary.getStyleClass().add("session-summary");
@@ -432,6 +459,7 @@ public class PhotoboothApp extends Application {
         VBox action = new VBox(9, startCaptureBtn, captureHint);
         action.setAlignment(Pos.CENTER);
         VBox center = new VBox(14, cameraHeader, cameraStage, sessionSummary, shots, action);
+        cameraWorkspace = center;
         center.setMinWidth(0);
         center.getStyleClass().add("camera-workspace");
         HBox.setHgrow(center, Priority.ALWAYS);
@@ -569,6 +597,67 @@ public class PhotoboothApp extends Application {
         return root;
     }
 
+
+    // ========================================================================= Full-screen Camera
+
+    private void enterCameraFullscreen() {
+        if (cameraFullscreen || cameraStage.getScene() == null
+                || !(cameraStage.getScene().getWindow() instanceof Stage window)) return;
+        Scene scene = cameraStage.getScene();
+        studioRoot = scene.getRoot();
+        fullscreenWindow = window;
+        studioExitHint = window.getFullScreenExitHint();
+        cameraFullscreen = true;
+
+        if (fullscreenControls == null) {
+            Button capture = new Button("", icon("camera", 20));
+            capture.textProperty().bind(startCaptureBtn.textProperty());
+            capture.disableProperty().bind(startCaptureBtn.disableProperty());
+            capture.getStyleClass().add("primary-btn");
+            capture.setOnAction(e -> startCaptureBtn.fire());
+            Button exit = new Button("Back to studio", icon("collapse", 17));
+            exit.getStyleClass().add("fullscreen-exit-button");
+            exit.setOnAction(e -> exitCameraFullscreen());
+            Label hint = styledLabel("Space to start  ·  Esc to return", "fullscreen-hint");
+            fullscreenControls = new HBox(16, capture, hint, exit);
+            fullscreenControls.setAlignment(Pos.CENTER);
+            fullscreenControls.setMaxSize(Region.USE_PREF_SIZE, Region.USE_PREF_SIZE);
+            fullscreenControls.getStyleClass().add("fullscreen-controls");
+            StackPane.setAlignment(fullscreenControls, Pos.BOTTOM_CENTER);
+            StackPane.setMargin(fullscreenControls, new Insets(24));
+        }
+        fullscreenControls.setVisible(!capturing);
+        cameraWorkspace.getChildren().remove(cameraStage);
+        cameraStage.getStyleClass().add("camera-stage-fullscreen");
+        cameraClip.setArcWidth(0);
+        cameraClip.setArcHeight(0);
+        StackPane fullscreenRoot = new StackPane(cameraStage, fullscreenControls);
+        fullscreenRoot.getStyleClass().add("camera-fullscreen-root");
+        fullscreenRoot.setFocusTraversable(true);
+        scene.setRoot(fullscreenRoot);
+        window.fullScreenProperty().addListener(fullscreenListener);
+        window.setFullScreenExitHint("");
+        window.setFullScreen(true);
+        fullscreenRoot.requestFocus();
+    }
+
+    private void exitCameraFullscreen() {
+        if (!cameraFullscreen) return;
+        cameraFullscreen = false;
+        Stage window = fullscreenWindow;
+        window.fullScreenProperty().removeListener(fullscreenListener);
+        Scene scene = window.getScene();
+        ((StackPane) scene.getRoot()).getChildren().clear();
+        cameraStage.getStyleClass().remove("camera-stage-fullscreen");
+        cameraClip.setArcWidth(32);
+        cameraClip.setArcHeight(32);
+        cameraWorkspace.getChildren().add(1, cameraStage);
+        scene.setRoot(studioRoot);
+        window.setFullScreen(false);
+        window.setFullScreenExitHint(studioExitHint);
+        studioRoot = null;
+        fullscreenWindow = null;
+    }
 
     // ========================================================================= Backend Data Loading
 
@@ -838,6 +927,7 @@ public class PhotoboothApp extends Application {
         String caption = captionField.getText();
 
         capturing = true;
+        if (fullscreenControls != null) fullscreenControls.setVisible(false);
         startCaptureBtn.setDisable(true);
         startCaptureBtn.setText("Capturing your moment...");
         builtinOptionsPane.setDisable(true);
@@ -911,6 +1001,7 @@ public class PhotoboothApp extends Application {
                     customOptionsPane.setDisable(false);
                     modeBuiltinBtn.setDisable(false);
                     modeCustomBtn.setDisable(false);
+                    if (fullscreenControls != null) fullscreenControls.setVisible(cameraFullscreen);
                 });
             }
         }, "capture-session");
@@ -1193,6 +1284,8 @@ public class PhotoboothApp extends Application {
     private Node icon(String name, double size) {
         String path = switch (name) {
             case "camera" -> "M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z M16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0";
+            case "expand" -> "M8 3H3v5 M16 3h5v5 M21 16v5h-5 M8 21H3v-5";
+            case "collapse" -> "M3 8h5V3 M21 8h-5V3 M16 21v-5h5 M8 21v-5H3";
             case "frames" -> "M3 3h18v18H3z M7 7h10v10H7z";
             case "grid" -> "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z";
             case "refresh" -> "M21 3v6h-6 M3 21v-6h6 M20 9a8 8 0 0 0-13-5L3 9 M4 15a8 8 0 0 0 13 5l4-5";
