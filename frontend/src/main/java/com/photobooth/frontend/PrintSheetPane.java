@@ -62,18 +62,37 @@ import javafx.stage.Stage;
  */
 public class PrintSheetPane extends HBox {
 
-    // A4 at 300 DPI: 210mm x 297mm -> 2480 x 3508 px
-    private static final int A4_SHORT_PX = 2480;
-    private static final int A4_LONG_PX = 3508;
+    public enum PaperSize {
+        A4("A4 (210×297 mm)", 2480, 3508, MediaSizeName.ISO_A4),
+        LETTER("Letter (8.5×11 in)", 2550, 3300, MediaSizeName.NA_LETTER),
+        FOLIO("Folio (8×13 in)", 2400, 3900, MediaSizeName.FOLIO);
+
+        final String label;
+        final int shortPx; // 300 DPI
+        final int longPx;  // 300 DPI
+        final MediaSizeName media;
+
+        PaperSize(String label, int shortPx, int longPx, MediaSizeName media) {
+            this.label = label;
+            this.shortPx = shortPx;
+            this.longPx = longPx;
+            this.media = media;
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
 
     public enum StripPreset {
-        STRIP_4("Classic 2×6\" Strip (4 per A4)", 4, 1, false),
-        STRIP_3("Wide 2×6\" Strip (3 per A4)", 3, 1, false),
-        POSTCARD_2("4×6\" Photo / Grid (2 per A4)", 1, 2, false),
-        GRID_2X2("4×5\" / Square (4 per A4)", 2, 2, false),
-        WALLET_6("Wallet 3×4\" (6 per A4)", 3, 2, false),
-        MINI_8("Mini 2×3\" (8 per A4)", 4, 2, true),
-        FULL_A4("Full A4 Page (1 per A4)", 1, 1, false),
+        STRIP_4("Classic 2×6\" Strip (4 per sheet)", 4, 1, false),
+        STRIP_3("Wide 2×6\" Strip (3 per sheet)", 3, 1, false),
+        POSTCARD_2("4×6\" Photo / Grid (2 per sheet)", 1, 2, false),
+        GRID_2X2("4×5\" / Square (4 per sheet)", 2, 2, false),
+        WALLET_6("Wallet 3×4\" (6 per sheet)", 3, 2, false),
+        MINI_8("Mini 2×3\" (8 per sheet)", 4, 2, true),
+        FULL_PAGE("Full Page (1 per sheet)", 1, 1, false),
         CUSTOM("Custom Grid...", 2, 2, false);
 
         final String label;
@@ -112,6 +131,7 @@ public class PrintSheetPane extends HBox {
 
     // State
     private final List<SlotEntry> slots = new ArrayList<>();
+    private PaperSize paperSize = PaperSize.A4;
     private int cols = 4;
     private int rows = 1;
     private boolean landscape = false;
@@ -119,13 +139,14 @@ public class PrintSheetPane extends HBox {
 
     // UI Controls
     private final FlowPane libraryGrid = new FlowPane(10, 10);
+    private final ComboBox<PaperSize> paperSizeCombo = new ComboBox<>();
     private final ComboBox<StripPreset> presetCombo = new ComboBox<>();
     private final Spinner<Integer> colsSpinner = new Spinner<>(1, 6, 4);
     private final Spinner<Integer> rowsSpinner = new Spinner<>(1, 4, 1);
     private final HBox customGridRow = new HBox(8);
     private final ComboBox<String> orientationCombo = new ComboBox<>();
     private final CheckBox cutLinesCheck = new CheckBox("Show cut lines");
-    private final Canvas previewCanvas = new Canvas(420, 594);
+    private final Canvas previewCanvas = new Canvas(400, 566);
     private final Label sheetInfoLabel = new Label("A4 Portrait • 0 / 4 slots filled");
     private final ListView<SlotEntry> orderListView = new ListView<>();
 
@@ -169,6 +190,15 @@ public class PrintSheetPane extends HBox {
     }
 
     private VBox buildPreviewColumn() {
+        paperSizeCombo.getItems().setAll(PaperSize.values());
+        paperSizeCombo.setValue(PaperSize.A4);
+        paperSizeCombo.setOnAction(e -> {
+            if (paperSizeCombo.getValue() != null) {
+                paperSize = paperSizeCombo.getValue();
+                redrawPreview();
+            }
+        });
+
         presetCombo.getItems().setAll(StripPreset.values());
         presetCombo.setValue(StripPreset.STRIP_4);
         presetCombo.setMaxWidth(Double.MAX_VALUE);
@@ -178,8 +208,8 @@ public class PrintSheetPane extends HBox {
             }
         });
 
-        orientationCombo.getItems().setAll("Portrait (A4)", "Landscape (A4)");
-        orientationCombo.setValue("Portrait (A4)");
+        orientationCombo.getItems().setAll("Portrait", "Landscape");
+        orientationCombo.setValue("Portrait");
         orientationCombo.setOnAction(e -> {
             landscape = orientationCombo.getSelectionModel().getSelectedIndex() == 1;
             redrawPreview();
@@ -210,8 +240,11 @@ public class PrintSheetPane extends HBox {
             redrawPreview();
         });
 
-        HBox settingsRow = new HBox(10, presetCombo, orientationCombo, cutLinesCheck);
-        settingsRow.setAlignment(Pos.CENTER_LEFT);
+        HBox paperRow = new HBox(10, paperSizeCombo, orientationCombo, cutLinesCheck);
+        paperRow.setAlignment(Pos.CENTER_LEFT);
+
+        HBox presetRow = new HBox(10, presetCombo);
+        presetRow.setAlignment(Pos.CENTER_LEFT);
         HBox.setHgrow(presetCombo, Priority.ALWAYS);
 
         StackPane canvasWrap = new StackPane(previewCanvas);
@@ -221,7 +254,7 @@ public class PrintSheetPane extends HBox {
 
         sheetInfoLabel.getStyleClass().add("muted-label");
 
-        VBox col = new VBox(10, sectionLabel("2. A4 Print Preview"), settingsRow, customGridRow, canvasWrap, sheetInfoLabel);
+        VBox col = new VBox(10, sectionLabel("2. Print Sheet Preview"), paperRow, presetRow, customGridRow, canvasWrap, sheetInfoLabel);
         col.setAlignment(Pos.TOP_CENTER);
         col.getStyleClass().add("card-pane");
         HBox.setHgrow(col, Priority.ALWAYS);
@@ -296,12 +329,12 @@ public class PrintSheetPane extends HBox {
         HBox.setHgrow(removeBtn, Priority.ALWAYS);
         HBox.setHgrow(clearBtn, Priority.ALWAYS);
 
-        Button printBtn = new Button("🖨  Print A4 Sheet");
+        Button printBtn = new Button("🖨  Print Sheet");
         printBtn.getStyleClass().add("primary-btn");
         printBtn.setMaxWidth(Double.MAX_VALUE);
         printBtn.setOnAction(e -> printA4Sheet());
 
-        Button exportBtn = new Button("💾  Export A4 PNG (300 DPI)");
+        Button exportBtn = new Button("💾  Export PNG (300 DPI)");
         exportBtn.getStyleClass().add("secondary-btn");
         exportBtn.setMaxWidth(Double.MAX_VALUE);
         exportBtn.setOnAction(e -> exportA4Png());
@@ -474,8 +507,10 @@ public class PrintSheetPane extends HBox {
     // ========================================================================= A4 Preview & High-Res Render
 
     private void redrawPreview() {
-        double w = landscape ? 560 : 400;
-        double h = landscape ? 396 : 566;
+        double ratio = (double) paperSize.shortPx / paperSize.longPx;
+        double maxLong = 540;
+        double w = landscape ? maxLong : Math.round(maxLong * ratio);
+        double h = landscape ? Math.round(maxLong * ratio) : maxLong;
         previewCanvas.setWidth(w);
         previewCanvas.setHeight(h);
 
@@ -524,10 +559,10 @@ public class PrintSheetPane extends HBox {
             }
         }
 
-        String orient = landscape ? "A4 Landscape" : "A4 Portrait";
+        String orient = landscape ? "Landscape" : "Portrait";
         int shown = Math.min(slots.size(), capacity);
         String extra = slots.size() > capacity ? " (" + (slots.size() - capacity) + " overflow)" : "";
-        sheetInfoLabel.setText(orient + " (210×297 mm) • " + cols + "×" + rows + " grid • "
+        sheetInfoLabel.setText(paperSize.label + " " + orient + " • " + cols + "×" + rows + " grid • "
                 + shown + " / " + capacity + " slots filled" + extra);
     }
 
@@ -542,8 +577,8 @@ public class PrintSheetPane extends HBox {
      * Renders the full 300 DPI A4 sheet as a BufferedImage for printing or PNG export.
      */
     private BufferedImage renderHighResA4() {
-        int w = landscape ? A4_LONG_PX : A4_SHORT_PX;
-        int h = landscape ? A4_SHORT_PX : A4_LONG_PX;
+        int w = landscape ? paperSize.longPx : paperSize.shortPx;
+        int h = landscape ? paperSize.shortPx : paperSize.longPx;
 
         BufferedImage sheet = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = sheet.createGraphics();
@@ -603,10 +638,10 @@ public class PrintSheetPane extends HBox {
             try {
                 BufferedImage sheet = renderHighResA4();
                 PrinterJob job = PrinterJob.getPrinterJob();
-                job.setJobName("Photobooth A4 Sheet");
+                job.setJobName("Photobooth " + paperSize.name() + " Sheet");
 
                 PrintRequestAttributeSet attrs = new HashPrintRequestAttributeSet();
-                attrs.add(MediaSizeName.ISO_A4);
+                attrs.add(paperSize.media);
                 attrs.add(landscape ? OrientationRequested.LANDSCAPE : OrientationRequested.PORTRAIT);
 
                 job.setPrintable((graphics, pageFormat, pageIndex) -> {
@@ -648,8 +683,8 @@ public class PrintSheetPane extends HBox {
             return;
         }
         FileChooser fc = new FileChooser();
-        fc.setTitle("Export A4 Print Sheet (300 DPI PNG)");
-        fc.setInitialFileName("photobooth-A4-sheet.png");
+        fc.setTitle("Export " + paperSize.label + " Print Sheet (300 DPI PNG)");
+        fc.setInitialFileName("photobooth-" + paperSize.name().toLowerCase() + "-sheet.png");
         fc.getExtensionFilters().add(new FileChooser.ExtensionFilter("PNG Image", "*.png"));
         File out = fc.showSaveDialog(ownerStage);
         if (out == null) return;
