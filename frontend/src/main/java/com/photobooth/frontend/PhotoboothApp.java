@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -85,6 +86,8 @@ public class PhotoboothApp extends Application {
     private final Button navBoothBtn = new Button("Studio");
     private final Button navFramesBtn = new Button("Frames");
     private final Button navGalleryBtn = new Button("Gallery");
+    private final Button navPrintBtn = new Button("Print");
+    private PrintSheetPane printPane;
     private final Label pageTitle = new Label("Make a moment worth keeping.");
     private final Label pageDescription = new Label("Pick your look, strike a pose, and let the good times develop.");
     private final Label sessionSummary = new Label("Choose a layout to get started");
@@ -110,6 +113,7 @@ public class PhotoboothApp extends Application {
     private final ComboBox<CameraService.Filter> filterCombo = new ComboBox<>();
     private final ComboBox<Integer> countdownCombo = new ComboBox<>();
     private final CheckBox mirrorCheck = new CheckBox("Mirror Camera");
+    private final CheckBox pauseBetweenShotsCheck = new CheckBox("Pause between shots");
     private final Label cameraStatusLabel = new Label("Connecting to camera...");
     private boolean updatingCameraList = false;
 
@@ -118,8 +122,10 @@ public class PhotoboothApp extends Application {
     private final Label shotProgressOverlay = new Label();
     private final HBox shotThumbnails = new HBox(10);
     private final Button startCaptureBtn = new Button("Start");
+    private final Button cancelSessionBtn = new Button("Cancel");
     private final ImageView resultView = new ImageView();
     private final Button saveResultBtn = new Button("Save your photo");
+    private final Button printResultBtn = new Button("Add to A4 Print");
 
     // Custom Frames view
     private final FlowPane customFramesGrid = new FlowPane(16, 16);
@@ -138,6 +144,10 @@ public class PhotoboothApp extends Application {
     private LayoutItem selectedLayout;
     private ThemeItem selectedTheme;
     private volatile boolean capturing = false;
+    private volatile boolean waitingForNextShot = false;
+    private volatile boolean cancelRequested = false;
+    private volatile CountDownLatch nextShotLatch;
+    private PhotoItem lastSavedPhoto;
     private byte[] lastResultBytes;
     private final ScheduledExecutorService cameraWorker = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread thread = new Thread(task, "camera-worker");
@@ -184,8 +194,9 @@ public class PhotoboothApp extends Application {
         Pane boothPane = buildBoothView();
         Pane framesPane = buildCustomFramesView();
         Pane galleryPane = buildGalleryView();
+        printPane = new PrintSheetPane(backend, primaryStage, this::setStatus);
 
-        contentArea.getChildren().addAll(boothPane, framesPane, galleryPane);
+        contentArea.getChildren().addAll(boothPane, framesPane, galleryPane, printPane);
         showView(boothPane, navBoothBtn);
 
         navBoothBtn.setOnAction(e -> showView(boothPane, navBoothBtn));
@@ -196,6 +207,10 @@ public class PhotoboothApp extends Application {
         navGalleryBtn.setOnAction(e -> {
             showView(galleryPane, navGalleryBtn);
             refreshGallery();
+        });
+        navPrintBtn.setOnAction(e -> {
+            showView(printPane, navPrintBtn);
+            printPane.refreshLibrary();
         });
 
         Scene scene = new Scene(root, 1440, 900);
@@ -232,7 +247,8 @@ public class PhotoboothApp extends Application {
         navBoothBtn.setGraphic(icon("camera", 17));
         navFramesBtn.setGraphic(icon("frames", 17));
         navGalleryBtn.setGraphic(icon("grid", 17));
-        HBox navBox = new HBox(4, navBoothBtn, navFramesBtn, navGalleryBtn);
+        navPrintBtn.setGraphic(icon("frames", 17));
+        HBox navBox = new HBox(4, navBoothBtn, navFramesBtn, navGalleryBtn, navPrintBtn);
         navBox.getStyleClass().add("nav-group");
         navBox.setAlignment(Pos.CENTER);
 
@@ -280,7 +296,7 @@ public class PhotoboothApp extends Application {
             node.setVisible(node == target);
             node.setManaged(node == target);
         }
-        for (Button button : List.of(navBoothBtn, navFramesBtn, navGalleryBtn)) {
+        for (Button button : List.of(navBoothBtn, navFramesBtn, navGalleryBtn, navPrintBtn)) {
             button.getStyleClass().removeAll("nav-tab-btn", "nav-tab-btn-active");
             button.getStyleClass().add(button == activeBtn ? "nav-tab-btn-active" : "nav-tab-btn");
         }
@@ -290,6 +306,9 @@ public class PhotoboothApp extends Application {
         } else if (activeBtn == navFramesBtn) {
             pageTitle.setText("A frame for every occasion.");
             pageDescription.setText("Bring your own designs. Make every session feel a little more you.");
+        } else if (activeBtn == navPrintBtn) {
+            pageTitle.setText("Arrange & print on A4.");
+            pageDescription.setText("Pick your strip size, reorder slots on an A4 sheet, and print without wasting paper.");
         } else {
             pageTitle.setText("The good times, collected.");
             pageDescription.setText("All your favorite moments, ready for another look.");
@@ -365,10 +384,12 @@ public class PhotoboothApp extends Application {
         mirrorCheck.setSelected(true);
         mirrorCheck.setText("Mirror preview");
         mirrorCheck.setOnAction(e -> camera.setMirror(mirrorCheck.isSelected()));
+        pauseBetweenShotsCheck.setSelected(false);
+        pauseBetweenShotsCheck.setTooltip(new Tooltip("Stop after each shot and wait until you click Start again."));
         HBox timerRow = new HBox(10, styledLabel("Countdown", "field-label"), countdownCombo, styledLabel("seconds", "muted-label"));
         timerRow.setAlignment(Pos.CENTER_LEFT);
         VBox settings = new VBox(12, styledLabel("Camera source", "field-label"), source, cameraStatusLabel,
-                styledLabel("Photo filter", "field-label"), filterCombo, timerRow, mirrorCheck);
+                styledLabel("Photo filter", "field-label"), filterCombo, timerRow, mirrorCheck, pauseBetweenShotsCheck);
         TitledPane cameraSettings = new TitledPane("Camera & countdown", settings);
         cameraSettings.setExpanded(false);
         cameraSettings.setAnimated(false);
@@ -454,9 +475,16 @@ public class PhotoboothApp extends Application {
         startCaptureBtn.setMaxWidth(Double.MAX_VALUE);
         startCaptureBtn.setOnAction(e -> startCaptureSession());
         startCaptureBtn.setDisable(true);
+        cancelSessionBtn.getStyleClass().add("danger-btn");
+        cancelSessionBtn.setVisible(false);
+        cancelSessionBtn.setManaged(false);
+        cancelSessionBtn.setOnAction(e -> cancelCaptureSession());
+        HBox.setHgrow(startCaptureBtn, Priority.ALWAYS);
+        HBox captureActionRow = new HBox(10, startCaptureBtn, cancelSessionBtn);
+        captureActionRow.setAlignment(Pos.CENTER);
         captureHint.getStyleClass().add("capture-hint");
         captureHint.setWrapText(true);
-        VBox action = new VBox(9, startCaptureBtn, captureHint);
+        VBox action = new VBox(9, captureActionRow, captureHint);
         action.setAlignment(Pos.CENTER);
         VBox center = new VBox(14, cameraHeader, cameraStage, sessionSummary, shots, action);
         cameraWorkspace = center;
@@ -508,8 +536,17 @@ public class PhotoboothApp extends Application {
         saveResultBtn.setMaxWidth(Double.MAX_VALUE);
         saveResultBtn.setDisable(true);
         saveResultBtn.setOnAction(e -> exportBytes(lastResultBytes, "photobooth-strip.png"));
+        printResultBtn.getStyleClass().add("secondary-btn");
+        printResultBtn.setMaxWidth(Double.MAX_VALUE);
+        printResultBtn.setDisable(true);
+        printResultBtn.setOnAction(e -> {
+            if (lastSavedPhoto != null && printPane != null) {
+                printPane.addPhotoToSheet(lastSavedPhoto);
+                navPrintBtn.fire();
+            }
+        });
         Label saveHint = styledLabel("Full quality. All yours.", "capture-hint");
-        VBox right = new VBox(12, previewHeader, previewSummary, resultHolder, saveResultBtn, saveHint);
+        VBox right = new VBox(10, previewHeader, previewSummary, resultHolder, saveResultBtn, printResultBtn, saveHint);
         right.getStyleClass().add("preview-panel");
         right.setAlignment(Pos.TOP_CENTER);
         right.setMinWidth(236);
@@ -582,12 +619,22 @@ public class PhotoboothApp extends Application {
         export.setOnAction(e -> {
             if (selectedGalleryBytes != null && selectedGalleryPhoto != null) exportBytes(selectedGalleryBytes, "photobooth-" + selectedGalleryPhoto.id() + ".png");
         });
+        Button sendToPrint = new Button("Add to A4 Print");
+        sendToPrint.getStyleClass().add("secondary-btn");
+        sendToPrint.setMaxWidth(Double.MAX_VALUE);
+        sendToPrint.disableProperty().bind(galleryInspectView.imageProperty().isNull());
+        sendToPrint.setOnAction(e -> {
+            if (selectedGalleryPhoto != null && printPane != null) {
+                printPane.addPhotoToSheet(selectedGalleryPhoto);
+                navPrintBtn.fire();
+            }
+        });
         Button delete = new Button("Delete photo", icon("trash", 16));
         delete.getStyleClass().add("danger-btn");
         delete.setMaxWidth(Double.MAX_VALUE);
         delete.disableProperty().bind(galleryInspectView.imageProperty().isNull());
         delete.setOnAction(e -> { if (selectedGalleryPhoto != null) deleteGalleryPhoto(selectedGalleryPhoto.id()); });
-        VBox inspector = new VBox(14, styledLabel("IN THE FRAME", "eyebrow"), preview, galleryInspectMeta, export, delete);
+        VBox inspector = new VBox(12, styledLabel("IN THE FRAME", "eyebrow"), preview, galleryInspectMeta, export, sendToPrint, delete);
         inspector.getStyleClass().add("preview-panel");
         inspector.setMinWidth(320);
         inspector.setPrefWidth(350);
@@ -905,7 +952,18 @@ public class PhotoboothApp extends Application {
         }
     }
 
+    private void cancelCaptureSession() {
+        cancelRequested = true;
+        CountDownLatch latch = nextShotLatch;
+        if (latch != null) latch.countDown();
+    }
+
     private void startCaptureSession() {
+        if (waitingForNextShot) {
+            CountDownLatch latch = nextShotLatch;
+            if (latch != null) latch.countDown();
+            return;
+        }
         if (capturing) return;
 
         boolean useCustom = modeCustomBtn.isSelected();
@@ -924,17 +982,23 @@ public class PhotoboothApp extends Application {
 
         int totalShots = useCustom ? customFrame.slotCount() : layout.frameCount();
         int timerSec = countdownCombo.getValue() == null ? 3 : countdownCombo.getValue();
+        boolean pauseBetween = pauseBetweenShotsCheck.isSelected();
         String caption = captionField.getText();
 
         capturing = true;
+        cancelRequested = false;
+        waitingForNextShot = false;
         if (fullscreenControls != null) fullscreenControls.setVisible(false);
         startCaptureBtn.setDisable(true);
         startCaptureBtn.setText("Capturing your moment...");
+        cancelSessionBtn.setVisible(false);
+        cancelSessionBtn.setManaged(false);
         builtinOptionsPane.setDisable(true);
         customOptionsPane.setDisable(true);
         modeBuiltinBtn.setDisable(true);
         modeCustomBtn.setDisable(true);
         saveResultBtn.setDisable(true);
+        printResultBtn.setDisable(true);
         resultView.setImage(null);
         shotThumbnails.getChildren().clear();
         shotProgressOverlay.setVisible(true);
@@ -943,8 +1007,10 @@ public class PhotoboothApp extends Application {
             List<BufferedImage> shots = new ArrayList<>();
             try {
                 for (int i = 1; i <= totalShots; i++) {
+                    if (cancelRequested) break;
                     final int shotNum = i;
                     for (int sec = timerSec; sec > 0; sec--) {
+                        if (cancelRequested) break;
                         final int s = sec;
                         Platform.runLater(() -> {
                             shotProgressOverlay.setText("Shot " + shotNum + " of " + totalShots);
@@ -953,6 +1019,7 @@ public class PhotoboothApp extends Application {
                         });
                         Thread.sleep(1000);
                     }
+                    if (cancelRequested) break;
 
                     BufferedImage captured = camera.grab();
                     shots.add(captured);
@@ -965,7 +1032,42 @@ public class PhotoboothApp extends Application {
                         thumb.setPreserveRatio(true);
                         shotThumbnails.getChildren().add(thumb);
                     });
-                    Thread.sleep(550);
+
+                    if (i < totalShots && pauseBetween) {
+                        nextShotLatch = new CountDownLatch(1);
+                        waitingForNextShot = true;
+                        final int nextNum = i + 1;
+                        Platform.runLater(() -> {
+                            shotProgressOverlay.setText("Shot " + shotNum + " of " + totalShots + " saved");
+                            startCaptureBtn.setDisable(false);
+                            startCaptureBtn.setText("Take shot " + nextNum + " of " + totalShots);
+                            cancelSessionBtn.setVisible(true);
+                            cancelSessionBtn.setManaged(true);
+                            if (fullscreenControls != null) fullscreenControls.setVisible(cameraFullscreen);
+                            setStatus("Paused after shot " + shotNum + ". Click 'Take shot " + nextNum + "' when ready.");
+                        });
+                        nextShotLatch.await();
+                        waitingForNextShot = false;
+                        nextShotLatch = null;
+                        if (cancelRequested) break;
+                        Platform.runLater(() -> {
+                            startCaptureBtn.setDisable(true);
+                            startCaptureBtn.setText("Capturing your moment...");
+                            cancelSessionBtn.setVisible(false);
+                            cancelSessionBtn.setManaged(false);
+                            if (fullscreenControls != null) fullscreenControls.setVisible(false);
+                        });
+                    } else {
+                        Thread.sleep(550);
+                    }
+                }
+
+                if (cancelRequested) {
+                    Platform.runLater(() -> {
+                        shotThumbnails.getChildren().clear();
+                        setStatus("Session cancelled.");
+                    });
+                    return;
                 }
 
                 Platform.runLater(() -> {
@@ -980,23 +1082,30 @@ public class PhotoboothApp extends Application {
                         : backend.composeBuiltin(layout.id(), theme != null ? theme.id() : "CLASSIC", caption, shots);
 
                 byte[] pngBytes = backend.getPhotoImage(saved.id());
+                lastSavedPhoto = saved;
                 lastResultBytes = pngBytes;
                 Image finalImg = new Image(new ByteArrayInputStream(pngBytes));
 
                 Platform.runLater(() -> {
                     resultView.setImage(finalImg);
                     saveResultBtn.setDisable(false);
-                    setStatus("Your keepsake is ready. Save a copy, or find it anytime in your gallery.");
+                    printResultBtn.setDisable(false);
+                    setStatus("Your keepsake is ready. Save a copy, print it on A4, or find it in your gallery.");
                 });
             } catch (Exception ex) {
                 Platform.runLater(() -> setStatus("Session failed: " + ex.getMessage()));
             } finally {
                 capturing = false;
+                waitingForNextShot = false;
+                cancelRequested = false;
+                nextShotLatch = null;
                 Platform.runLater(() -> {
                     countdownOverlay.setText("");
                     shotProgressOverlay.setVisible(false);
                     startCaptureBtn.setDisable(false);
                     startCaptureBtn.setText("Start another session");
+                    cancelSessionBtn.setVisible(false);
+                    cancelSessionBtn.setManaged(false);
                     builtinOptionsPane.setDisable(false);
                     customOptionsPane.setDisable(false);
                     modeBuiltinBtn.setDisable(false);
